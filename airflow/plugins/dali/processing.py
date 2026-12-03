@@ -197,6 +197,8 @@ def _is_timestamp_like(series) -> bool:
     if pd.api.types.is_numeric_dtype(series):
         if 1e9 < float(nonnull.mean()) < 3e9:          # Unix epoch seconds
             return True
+        if 1e11 < float(nonnull.mean()) < 1e14:        # Unix epoch milliseconds (made seconds-free by dali.timestamps)
+            return True
         return bool(series.is_monotonic_increasing and series.nunique() > len(series) * 0.9)
     with warnings.catch_warnings():
         # Probing a column with no known format is expected to be noisy.
@@ -1109,8 +1111,9 @@ def run_imputation(file_content: str, asset_title: str, format_check: dict | Non
               f"{exc.__class__.__name__}: {exc}")
     if timestamps_utc:
         pipeline_csv = workdir / f"{stem}_utc.csv"
-        print(f"[dataops] timestamps in {timestamps_utc['column']!r} carried an offset ({timestamps_utc['offset']}): "
-              f"converted to UTC for the pipeline ({timestamps_utc['rows']} row(s), {timestamps_utc['unparsed']} unparsed)")
+        what = "were epoch milliseconds" if timestamps_utc.get("kind") == "epoch_ms" else f"carried an offset ({timestamps_utc['offset']})"
+        print(f"[dataops] timestamps in {timestamps_utc['column']!r} {what}: "
+              f"converted to UTC datetimes for the pipeline ({timestamps_utc['rows']} row(s), {timestamps_utc['unparsed']} unparsed)")
 
     pipeline_error = None
     try:

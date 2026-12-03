@@ -17,7 +17,7 @@ def test_a_z_suffix_becomes_naive_utc(tmp_path):
 
     info = normalise_timestamps(src, "timestamp", out)
 
-    assert info == {"column": "timestamp", "offset": "UTC", "rows": 2, "unparsed": 0, "timezone": "UTC"}
+    assert info == {"column": "timestamp", "kind": "offset", "offset": "UTC", "rows": 2, "unparsed": 0, "timezone": "UTC"}
     assert pd.read_csv(out, dtype=str)["timestamp"].tolist() == ["2026-10-22 07:52:29", "2026-10-22 07:52:30"]
 
 
@@ -85,3 +85,21 @@ def test_a_value_that_does_not_parse_is_passed_on_and_counted(tmp_path):
 
     assert info["rows"] == 1 and info["unparsed"] == 1
     assert pd.read_csv(out, dtype=str)["timestamp"].tolist() == ["2026-10-22 07:52:29", "not a time Z"]
+
+
+def test_epoch_milliseconds_become_naive_utc_datetimes(tmp_path):
+    src = _write(tmp_path, ["1753455311967", "1753455312967"], column="time")
+    out = tmp_path / "out.csv"
+
+    info = normalise_timestamps(src, "time", out)
+
+    assert info["kind"] == "epoch_ms" and info["rows"] == 2 and info["unparsed"] == 0
+    # 1753455311.967 s is 2025-07-25 14:55:11.967 UTC
+    assert pd.read_csv(out, dtype=str)["time"].tolist() == ["2025-07-25 14:55:11.967000", "2025-07-25 14:55:12.967000"]
+
+
+def test_epoch_seconds_and_plain_numbers_are_left_to_the_pipeline(tmp_path):
+    out = tmp_path / "out.csv"
+    assert normalise_timestamps(_write(tmp_path, ["1753455311", "1753455312"], name="s.csv"), "timestamp", out) is None
+    assert normalise_timestamps(_write(tmp_path, ["1", "2", "3"], name="n.csv"), "timestamp", out) is None
+    assert not out.exists()

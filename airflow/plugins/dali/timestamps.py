@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from dali.unwrap import epoch_unit, epoch_utc
+
 _OFFSET = re.compile(r"(Z|[+-]\d{2}:?\d{2})\s*$")
 _SAMPLE_ROWS = 1000
 
@@ -41,9 +43,13 @@ def _find_column(columns, wanted: str) -> str | None:
 def normalise_timestamps(csv_path: Path, timestamp_col: str | None, out_path: Path) -> dict | None:
     """Write `csv_path` to `out_path` with a timezone-aware time column converted to naive UTC.
 
+    A time column of epoch milliseconds ("1753455311967") is converted the same way: the pipeline reads a Unix epoch
+    in seconds, not in milliseconds.
+
     Returns what was done, or None when nothing needed doing (no time column named, no such column, or its values carry
-    no offset); `out_path` is then not written. The result is
-    ``{"column", "offset", "rows", "unparsed", "timezone": "UTC"}`` where `offset` is the first one seen.
+    no offset and are not epoch milliseconds); `out_path` is then not written. The result is
+    ``{"column", "kind", "offset", "rows", "unparsed", "timezone": "UTC"}``: `kind` is "offset" or "epoch_ms", and
+    `offset` is the first offset seen, or "epoch milliseconds".
     A value that cannot be parsed is passed on as it was, so the pipeline's own checks report it.
     """
     if not timestamp_col:
@@ -55,20 +61,26 @@ def normalise_timestamps(csv_path: Path, timestamp_col: str | None, out_path: Pa
 
     text = frame[column]
     present = text[text.str.strip() != ""]
+    kind = "offset"
     first_offset = None
-    for value in present.head(_SAMPLE_ROWS):
-        match = _OFFSET.search(value.strip())
-        if match:
-            first_offset = match.group(1)
-            break
-    if first_offset is None:
-        return None
+    if epoch_unit(text) == "ms":
+        kind = "epoch_ms"
+        first_offset = "epoch milliseconds"
+        naive = epoch_utc(text, "ms")
+    else:
+        for value in present.head(_SAMPLE_ROWS):
+            match = _OFFSET.search(value.strip())
+            if match:
+                first_offset = match.group(1)
+                break
+        if first_offset is None:
+            return None
 
-    try:
-        parsed = pd.to_datetime(text.where(text.str.strip() != ""), format="mixed", utc=True, errors="coerce")
-    except (TypeError, ValueError):
-        parsed = pd.to_datetime(text.where(text.str.strip() != ""), utc=True, errors="coerce")
-    naive = parsed.dt.tz_localize(None)
+        try:
+            parsed = pd.to_datetime(text.where(text.str.strip() != ""), format="mixed", utc=True, errors="coerce")
+        except (TypeError, ValueError):
+            parsed = pd.to_datetime(text.where(text.str.strip() != ""), utc=True, errors="coerce")
+        naive = parsed.dt.tz_localize(None)
 
     # One format for every row: the pipeline infers a single format from the first value, and a column that mixes whole
     # and fractional seconds is read badly (see dali.processing._tolerate_mixed_time_formats).
@@ -80,6 +92,7 @@ def normalise_timestamps(csv_path: Path, timestamp_col: str | None, out_path: Pa
     frame.to_csv(out_path, index=False)
     return {
         "column": column,
+        "kind": kind,
         "offset": "UTC" if first_offset == "Z" else first_offset,
         "rows": int(naive.notna().sum()),
         "unparsed": int(bad.sum()),

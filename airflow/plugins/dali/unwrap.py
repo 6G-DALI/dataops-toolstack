@@ -123,6 +123,42 @@ def series_name(parts: Iterable[str], sep: str) -> str:
     return sep.join(str(p) for p in parts if not _absent(p))
 
 
+_EPOCH = re.compile(r"^\d+(\.\d+)?$")
+
+
+def epoch_unit(values: pd.Series) -> str:
+    """"ms" or "s" when every non-blank value is a Unix epoch number in that unit, else "".
+
+    The unit is told from the size: from 1e8 s (1973) to 1e11 s (year 5138) is seconds, from 1e11 ms to 1e14 ms is
+    milliseconds. A column of small integers (a step index, elapsed seconds) is neither, so it is not read as time.
+    """
+    text = values.astype(str).str.strip()
+    text = text[text != ""]
+    if text.empty or not text.str.match(_EPOCH).all():
+        return ""
+    numbers = pd.to_numeric(text)
+    if numbers.min() >= 1e11 and numbers.max() < 1e14:
+        return "ms"
+    if numbers.min() >= 1e8 and numbers.max() < 1e11:
+        return "s"
+    return ""
+
+
+def epoch_utc(values: pd.Series, unit: str) -> pd.Series:
+    """Epoch numbers (text) in `unit` ("s" or "ms") as naive UTC datetimes; NaT where a value is not a number."""
+    numbers = pd.to_numeric(values.astype(str).str.strip(), errors="coerce")
+    return pd.to_datetime(numbers, unit=unit, errors="coerce").dt.round("ms" if unit == "ms" else "us")
+
+
+def _epoch_text(naive_utc: pd.Series, unit: str) -> pd.Series:
+    """Naive UTC datetimes back as epoch numbers in `unit`, as text: whole numbers for ms, seconds with their fraction."""
+    delta = naive_utc - pd.Timestamp(0)
+    if unit == "ms":
+        return (delta // pd.Timedelta(milliseconds=1)).astype("int64").astype(str)
+    seconds = delta.dt.total_seconds()
+    return seconds.map(lambda x: str(int(x)) if float(x).is_integer() else f"{x:.6f}".rstrip("0"))
+
+
 @dataclass
 class UnwrapState:
     """What `wrap` needs to put the series back."""
@@ -138,6 +174,7 @@ class UnwrapState:
     templates: list[tuple[list[str], str]] = field(default_factory=list)
     stats: dict = field(default_factory=dict)
     panel: dict | None = None                           # a panel's layout (see PanelState), else None
+    time_unit: str = ""                                 # "s" or "ms" when the input's time was a Unix epoch, else ""
 
 
     def levels(self) -> dict:
@@ -168,6 +205,7 @@ class UnwrapState:
             "constants": dict(self.constants), "tz_offset": self.tz_offset,
             "templates": [[list(fields), sep] for fields, sep in self.templates],
             "stats": dict(self.stats), "panel": dict(self.panel) if self.panel else None,
+            "time_unit": self.time_unit,
         }
 
     @classmethod
@@ -180,6 +218,7 @@ class UnwrapState:
             constants=dict(data.get("constants") or {}), tz_offset=data.get("tz_offset") or "",
             templates=[(list(fields), sep) for fields, sep in data.get("templates") or []],
             stats=dict(data.get("stats") or {}), panel=dict(data["panel"]) if data.get("panel") else None,
+            time_unit=data.get("time_unit") or "",
         )
 
 
@@ -266,7 +305,11 @@ def unwrap(
     stamps = series_rows[timestamp_col]
     offsets = [o for o in (_offset_of(s) for s in stamps.head(1000)) if o]
     tz_offset = offsets[0] if offsets else ""
-    parsed = pd.to_datetime(stamps, format="ISO8601", utc=True, errors="coerce")
+    time_unit = epoch_unit(stamps)
+    if time_unit:
+        parsed = epoch_utc(stamps, time_unit)
+    else:
+        parsed = pd.to_datetime(stamps, format="ISO8601", utc=True, errors="coerce")
     bad = int(parsed.isna().sum())
     if bad:
         raise UnwrapError(f"{bad} rows have a {timestamp_col!r} that is not a timestamp, e.g. {stamps[parsed.isna()].iloc[0]!r}")
@@ -315,7 +358,7 @@ def unwrap(
 
     state = UnwrapState(
         fields=fields, sep=sep, templates=templates, timestamp_col=timestamp_col, value_col=value_col,
-        columns=list(narrow.columns), series=attrs, constants=constants, tz_offset=tz_offset,
+        columns=list(narrow.columns), series=attrs, constants=constants, tz_offset=tz_offset, time_unit=time_unit,
         stats={
             "hierarchies": [sep_.join(f"{{{x}}}" for x in f) for f, sep_ in templates],
             "narrow_rows": int(len(narrow)), "series": int(len(attrs)), "timestamps": int(len(wide)),
@@ -370,12 +413,16 @@ def wrap(
         stamps = pd.to_datetime(pd.to_numeric(wide[time_col]), unit="s").dt.round("us")
     else:
         stamps = pd.to_datetime(wide[time_col], format="ISO8601")
-    offset = state.tz_offset
-    if offset:
-        sign = -1 if offset.startswith("-") else 1
-        hours, minutes = int(offset[1:3]), int(offset[4:6])
-        stamps = stamps + sign * pd.Timedelta(hours=hours, minutes=minutes)
-    rendered = stamps.dt.strftime(_TIMESTAMP_FORMAT) + offset
+    if state.time_unit:
+        # the input's time was a Unix epoch: it goes back as one, in the same unit
+        rendered = _epoch_text(stamps, state.time_unit)
+    else:
+        offset = state.tz_offset
+        if offset:
+            sign = -1 if offset.startswith("-") else 1
+            hours, minutes = int(offset[1:3]), int(offset[4:6])
+            stamps = stamps + sign * pd.Timedelta(hours=hours, minutes=minutes)
+        rendered = stamps.dt.strftime(_TIMESTAMP_FORMAT) + offset
 
     long = (
         pd.DataFrame({"_ts": rendered, "_order": range(len(wide)), **{c: wide[c].to_numpy() for c in series_cols}})
@@ -441,7 +488,11 @@ class PanelState:
 
 
 def _stamps_utc(values: pd.Series) -> pd.Series:
-    """Timestamps in any of the usual spellings (ISO, or `2026-09-10 20:07:46.000 +0300`) as naive UTC datetimes."""
+    """Timestamps in any of the usual spellings (ISO, `2026-09-10 20:07:46.000 +0300`, or a Unix epoch in seconds or
+    milliseconds) as naive UTC datetimes."""
+    unit = epoch_unit(values)
+    if unit:
+        return epoch_utc(values, unit)
     cleaned = values.astype(str).str.strip().str.replace(_SPACE_BEFORE_OFFSET, r"\1", regex=True)
     return pd.to_datetime(cleaned, format="mixed", utc=True, errors="coerce").dt.tz_localize(None)
 
@@ -454,7 +505,10 @@ def _offset_delta(offset: str) -> pd.Timedelta:
 
 
 def _render_stamps(naive_utc: pd.Series, offset: str, style: str) -> pd.Series:
-    """Naive UTC datetimes as text in `offset`, in the "pg" style of the source file or as ISO."""
+    """Naive UTC datetimes as text in `offset`, in the "pg" style of the source file, as ISO, or as a Unix epoch
+    ("epoch_s", "epoch_ms")."""
+    if style.startswith("epoch_"):
+        return _epoch_text(naive_utc, style[len("epoch_"):])
     local = naive_utc + _offset_delta(offset)
     if style == "pg":
         millis = (local.dt.microsecond // 1000).astype(str).str.zfill(3)
@@ -505,7 +559,8 @@ def panel_to_narrow(
     if bad:
         raise UnwrapError(f"{bad} rows have a {timestamp_col!r} that is not a timestamp, "
                           f"e.g. {stamps[utc.isna()].iloc[0]!r}")
-    style = "pg" if _PG_STAMP.match(sample.strip()) else "iso"
+    unit = epoch_unit(stamps)
+    style = f"epoch_{unit}" if unit else "pg" if _PG_STAMP.match(sample.strip()) else "iso"
 
     base = panel[entity_fields].astype(str).copy()
     base[timestamp_col] = _render_stamps(utc, offset, "iso")

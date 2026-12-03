@@ -648,3 +648,40 @@ class TestPanel:
         stored = pd.read_csv(out["output_csv"], dtype=str, keep_default_na=False)
         assert list(stored.columns) == list(panel.columns)
         assert out["input_csv"] == str(raw)                                # what arrived is not rewritten
+
+
+# ── epoch time ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _epoch_narrow(unit_scale: int) -> pd.DataFrame:
+    base = 1753455311
+    rows = []
+    for i in range(3):
+        stamp = str((base + i) * unit_scale)
+        rows.append(["a", "m", stamp, str(i + 0.5)])
+        rows.append(["b", "m", stamp, str(i + 10.5)])
+    return pd.DataFrame(rows, columns=["name", "metric", "time", "value"])
+
+
+@pytest.mark.parametrize("scale, unit", [(1000, "ms"), (1, "s")])
+def test_a_narrow_dataset_with_an_epoch_time_unwraps_and_wraps_back_in_the_same_unit(scale, unit):
+    narrow = _epoch_narrow(scale)
+
+    wide, state = unwrap(narrow, "name,metric", timestamp_col="time", value_col="value")
+
+    assert state.time_unit == unit
+    assert wide.shape[0] == 3 and len(wide.columns) == 3
+    assert wide["time"].iloc[0].startswith("2025-07-25T14:55:11")
+    back = wrap(wide, state)
+    assert back["time"].tolist() == narrow["time"].tolist()
+    assert back["value"].astype(float).tolist() == pytest.approx(narrow["value"].astype(float).tolist())
+
+
+def test_the_epoch_unit_survives_the_trip_between_tasks():
+    _, state = unwrap(_epoch_narrow(1000), "name,metric", timestamp_col="time", value_col="value")
+    assert type(state).from_dict(state.to_dict()).time_unit == "ms"
+
+
+def test_a_time_column_of_small_integers_is_still_not_a_timestamp():
+    narrow = pd.DataFrame({"name": ["a", "a"], "metric": ["m", "m"], "time": ["1", "2"], "value": ["1.0", "2.0"]})
+    with pytest.raises(UnwrapError, match="not a timestamp"):
+        unwrap(narrow, "name,metric", timestamp_col="time", value_col="value")
