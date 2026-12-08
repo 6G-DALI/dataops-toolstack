@@ -4,6 +4,7 @@ import ast
 import json
 import math
 import os
+import re
 import urllib.request
 
 import great_expectations as gx
@@ -220,6 +221,31 @@ def detect_format(asset_title: str) -> str:
     if ext == "json":
         return "json"
     return "csv"
+
+
+_DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def data_like_header(columns) -> list[str]:
+    """The names, among a delimited file's first line, that look like values and not like column names.
+
+    A CSV/TSV with no header row is read by pandas with its first data line as the header, so the "names" are
+    numbers and timestamps. A name counts as a value when it parses as a number or starts with an ISO date. The file
+    is taken to have no header when at least half of its names are values (a real header may hold one such name,
+    e.g. a year). Returns that list, empty when the first line looks like a header.
+    """
+    names = [str(c) for c in columns]
+    values = []
+    for name in names:
+        try:
+            float(name)
+            values.append(name)
+            continue
+        except ValueError:
+            pass
+        if _DATE_LIKE.match(name):
+            values.append(name)
+    return values if names and 2 * len(values) >= len(names) else []
 
 
 def dataframe_from_content(content: str, asset_title: str):

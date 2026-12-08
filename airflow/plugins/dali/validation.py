@@ -12,6 +12,7 @@ from airflow.sdk import get_current_context
 from dali import rawchecks
 from dali.utils import (
     DEFAULT_EXPECTATIONS,
+    data_like_header,
     dataframe_from_content,
     detect_format,
     exp_class,
@@ -45,6 +46,20 @@ def validate_file_format(file_content: str, asset_title: str) -> dict:
             "success":          False,
             "result":           {"error": str(exc)},
         }
+    if fmt in ("csv", "tsv"):
+        looks_like_data = data_like_header(df.columns)
+        if looks_like_data:
+            print(f"[dali] {asset_title!r} has no header row: its first line reads as data {looks_like_data[:4]}")
+            return {
+                "expectation_type": "expect_file_to_have_header_row",
+                "kwargs":           {"asset_title": asset_title},
+                "success":          False,
+                "result":           {
+                    "error": "The first line holds values (numbers or timestamps), not column names, so the "
+                             "file has no header row. Add a header or declare the column order in the catalogue.",
+                    "first_line_values": looks_like_data[:10],
+                },
+            }
     print(f"[dali] {asset_title!r} passed {fmt} format validation: "
           f"{len(df)} rows, columns={list(df.columns)}")
     return {
