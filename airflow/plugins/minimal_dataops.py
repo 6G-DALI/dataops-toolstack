@@ -623,7 +623,9 @@ def _log_raw_quality(input_csv: str,
         for item in (gx.get("failed_expectations") or [])[:10]:
             LOGGER.warning("    failed: %s", item)
 
-    recs = [k for k, v in (rep.get("recommendations") or {}).items() if v]
+    # time_series reports carry recommendations as a dict of flags; tabular reports carry a list of sentences.
+    raw_recs = rep.get("recommendations") or {}
+    recs = [k for k, v in raw_recs.items() if v] if isinstance(raw_recs, dict) else [str(r) for r in raw_recs]
     if recs:
         LOGGER.info("recommendations: %s", ", ".join(recs))
 
