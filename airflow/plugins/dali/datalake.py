@@ -12,6 +12,7 @@ from airflow.decorators import task
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.sdk import get_current_context
 
+from dali.staging import file_ref
 from dali.utils import (
     DATAOPS_BUCKET,
     DATAOPS_S3_CONN_ID,
@@ -134,7 +135,7 @@ def resolve_asset_title(entry: dict, asset_id: str) -> str:
 def download_dataset_edc() -> dict:
     """
     Retrieve a distribution from a provider EDC connector into a fixed
-    DataOps S3 staging location, then return its content.
+    DataOps S3 staging location, then return a reference to it.
 
     Flow:
         1. Request the provider's catalogue via the DataOps EDC consumer,
@@ -145,8 +146,8 @@ def download_dataset_edc() -> dict:
         4. Initiate the transfer — the provider EDC PUTs directly to the
            presigned URL (no S3 credentials are shared with the provider)
         5. Poll until the transfer is complete
-        6. Read the file back from the DataOps S3 staging bucket and return
-           its content
+        6. Return a reference to the staged file, {"bucket", "key"}; the tasks
+           that need it read it from the DataOps S3 staging bucket (dali.staging)
 
     Required params:
         asset_id       The distribution's dali:assetId. This is also the EDC
@@ -160,9 +161,10 @@ def download_dataset_edc() -> dict:
                        contract negotiation and transfer
                        (default: "provider-facility")
 
-    Returns {"content": ..., "asset_title": ...} — the same shape as
-    download_dataset above, so either can feed the validation chain (see
-    dali.validation.validate_file_format). asset_title is resolved from the
+    Returns {"file_ref": {"bucket", "key"}, "asset_title": ...}. download_dataset
+    above returns the content itself, {"content", "asset_title"}; the validation
+    chain accepts either (see dali.validation.validate_file_format), but only the
+    reference holds for a large file. asset_title is resolved from the
     catalogue entry's own properties rather than guessed, because downstream
     format detection keys off its extension (see dali.utils.detect_format):
     a distribution can be csv, tsv, jsonl or json, and mislabelling it fails
@@ -344,11 +346,13 @@ def download_dataset_edc() -> dict:
     else:
         raise TimeoutError(f"[edc] transfer did not complete within {EDC_POLL_TIMEOUT}s")
 
-    # ── 7. Retrieve the transferred file from DataOps S3 ─────────────────────
-    print(f"[edc] retrieving {destination_key} from bucket {destination_bucket}")
-    obj = hook.get_key(key=destination_key, bucket_name=destination_bucket)
-    content = obj.get()["Body"].read().decode("utf-8")
-    return {"content": content, "asset_title": asset_title}
+    # ── 7. Hand the staged file on by reference ──────────────────────────────
+    # Not by content: a result goes through Airflow's metadata database, which a file of 100 MB or more
+    # does not survive (see dali.staging). The tasks that need the file read it from this location.
+    print(f"[edc] transferred file is staged at s3://{destination_bucket}/{destination_key}")
+    obj = hook.get_key(key=destination_key, bucket_name=destination_bucket)  # fails here, not later, if it is missing
+    print(f"[edc] {obj.content_length} bytes")
+    return {"file_ref": file_ref(destination_bucket, destination_key), "asset_title": asset_title}
 
 
 def run_output_prefix(context: dict) -> str:

@@ -282,7 +282,7 @@ from dali.validation import (
 def dali_dataspace_validate_dataset():
     downloaded   = download_dataset_edc()
     format_check = validate_file_format(
-        file_content=downloaded["content"], asset_title=downloaded["asset_title"]
+        file_ref=downloaded["file_ref"], asset_title=downloaded["asset_title"]
     )
 
     # The quality checks, Great Expectations and pandera, run over the file as
@@ -292,17 +292,17 @@ def dali_dataspace_validate_dataset():
     # The two halves are independent and both take the format check — they run
     # in parallel off the single EDC transfer, and merge_quality_report joins them.
     gx_report = run_expectations(
-        file_content=downloaded["content"],
+        file_ref=downloaded["file_ref"],
         asset_title=downloaded["asset_title"],
         format_check=format_check,
     )
     unwrapped = unwrap_dataset(
-        file_content=downloaded["content"],
+        file_ref=downloaded["file_ref"],
         asset_title=downloaded["asset_title"],
         format_check=format_check,
     )
     pipeline  = run_imputation(
-        file_content=downloaded["content"],
+        file_ref=downloaded["file_ref"],
         asset_title=downloaded["asset_title"],
         format_check=format_check,
         unwrapped_input=unwrapped,

@@ -38,6 +38,7 @@ from airflow.decorators import task
 from airflow.sdk import get_current_context
 
 from dali import pypots, unwrap as narrow, wavestitch
+from dali.staging import copy_to_path, need_title
 from dali.timestamps import normalise_timestamps
 from dali.utils import fetch_series_layout, sanitize
 
@@ -948,7 +949,8 @@ def _unwrap_row_counts(report: dict, state, wrapped_rows: dict[str, int], imputa
 
 
 @task
-def unwrap_dataset(file_content: str, asset_title: str, format_check: dict | None = None) -> dict:
+def unwrap_dataset(file_content: str | None = None, asset_title: str | None = None, format_check: dict | None = None,
+                   file_ref: dict | None = None) -> dict:
     """Unwrap a narrow dataset into one column per series, just before the DataOps pipeline.
 
     The layout is the one the targeted distribution declares in the catalogue (resolve_series_layout). Only the
@@ -959,6 +961,7 @@ def unwrap_dataset(file_content: str, asset_title: str, format_check: dict | Non
     unwrapped CSV as file_content and the state as plain JSON; {"error"} when the hierarchy does not fit the data; and
     {"unwrapped": False} when the dataset declares no layout, or failed its format check, so there is nothing to do.
     """
+    asset_title = need_title(asset_title)
     if format_check is not None and not format_check.get("success"):
         return {"unwrapped": False, "reason": "failed the format check"}
 
@@ -974,7 +977,7 @@ def unwrap_dataset(file_content: str, asset_title: str, format_check: dict | Non
     with tempfile.TemporaryDirectory(prefix="dali-unwrap-") as tmp:
         workdir = Path(tmp)
         input_csv = workdir / f"{stem}.csv"
-        input_csv.write_text(file_content, encoding="utf-8")
+        copy_to_path(file_content, file_ref, input_csv)
         timestamp_col = layout.get("timestamp_col") or params.get("timestamp_col") or guess_timestamp_column(input_csv)
         try:
             wide_csv, state, timestamp_col, wide_columns = _unwrap_input(
@@ -987,8 +990,8 @@ def unwrap_dataset(file_content: str, asset_title: str, format_check: dict | Non
 
 
 @task(multiple_outputs=True)
-def run_imputation(file_content: str, asset_title: str, format_check: dict | None = None,
-                         unwrapped_input: dict | None = None) -> dict:
+def run_imputation(file_content: str | None = None, asset_title: str | None = None, format_check: dict | None = None,
+                         unwrapped_input: dict | None = None, file_ref: dict | None = None) -> dict:
     """Run the minimal DataOps pipeline over a downloaded distribution.
 
     The pipeline reads and writes files, so the content is first written to a
@@ -1047,6 +1050,7 @@ def run_imputation(file_content: str, asset_title: str, format_check: dict | Non
     workdir = _scratch_dir()
     # basename only — asset_title comes from a remote catalogue, and a path
     # separator in it would otherwise write outside the scratch directory.
+    asset_title = need_title(asset_title)
     stem = Path(asset_title).stem or "dataset"
 
     input_csv        = workdir / f"{stem}.csv"
@@ -1054,8 +1058,8 @@ def run_imputation(file_content: str, asset_title: str, format_check: dict | Non
     soft_cleaned_csv = workdir / f"{stem}_soft_cleaned.csv"
     report_json      = workdir / f"{stem}_report.json"
 
-    input_csv.write_text(file_content, encoding="utf-8")
-    print(f"[dataops] wrote {len(file_content)} bytes to {input_csv}")
+    size = copy_to_path(file_content, file_ref, input_csv)
+    print(f"[dataops] wrote {size} bytes to {input_csv}")
 
     validation_config = {**(params.get("validation") or DEFAULT_VALIDATION_CONFIG), "run_gx": False, "run_pandera": False}
     imputation_config = imputation_config_for(params)

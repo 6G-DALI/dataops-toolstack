@@ -10,6 +10,7 @@ from airflow.decorators import task
 from airflow.sdk import get_current_context
 
 from dali import rawchecks
+from dali.staging import content_of, need_title
 from dali.utils import (
     DEFAULT_EXPECTATIONS,
     data_like_header,
@@ -23,7 +24,7 @@ from dali.utils import (
 
 
 @task
-def validate_file_format(file_content: str, asset_title: str) -> dict:
+def validate_file_format(file_content: str | None = None, asset_title: str | None = None, file_ref: dict | None = None) -> dict:
     """Pre-flight check, run before the Great Expectations suite: does the
     file's content actually match its own media-type/extension — i.e. is the
     "csv" file a proper CSV, the "jsonl" file proper JSON Lines, etc. — and
@@ -35,9 +36,12 @@ def validate_file_format(file_content: str, asset_title: str) -> dict:
     Returns a dict shaped like one entry of run_expectations' report["results"]
     (expectation_type/kwargs/success/result), so it can be prepended there
     and shown/published alongside the real GX results without special-casing."""
+    asset_title = need_title(asset_title)
     fmt = detect_format(asset_title)
+    # Read outside the try: a file that cannot be fetched is a failed task, not a file in the wrong format.
+    content = content_of(file_content, file_ref)
     try:
-        df = dataframe_from_content(file_content, asset_title)
+        df = dataframe_from_content(content, asset_title)
     except Exception as exc:
         print(f"[dali] {asset_title!r} failed {fmt} format validation: {exc}")
         return {
@@ -71,7 +75,11 @@ def validate_file_format(file_content: str, asset_title: str) -> dict:
 
 
 @task
-def run_expectations(file_content: str, asset_title: str, format_check: dict) -> dict:
+def run_expectations(file_content: str | None = None, asset_title: str | None = None, format_check: dict | None = None,
+                     file_ref: dict | None = None) -> dict:
+    asset_title = need_title(asset_title)
+    if format_check is None:
+        raise TypeError("format_check is required")
     params = get_current_context()["params"]
     dataset_id = params["dataset_id"]
     input_key = f"{dataset_id}/{asset_title}"
@@ -95,7 +103,7 @@ def run_expectations(file_content: str, asset_title: str, format_check: dict) ->
 
     expectations = parse_expectations(params["expectations"])
 
-    df = dataframe_from_content(file_content, asset_title)
+    df = dataframe_from_content(content_of(file_content, file_ref), asset_title)
 
     # The checks run over the file as received, so every one of them, and every quality measurement published from
     # it, names a column the submitter's file has. See dali.rawchecks.
