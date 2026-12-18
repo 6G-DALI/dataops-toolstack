@@ -25,6 +25,7 @@ from dali import unwrap as narrow
 
 _TS_ONLY_CHECKS = ("expect_column_values_to_be_unique", "expect_column_values_to_be_increasing")
 _NOT_NULL = "expect_column_values_to_not_be_null"
+_RANGE = "expect_column_values_to_be_between"
 
 
 @dataclass
@@ -123,6 +124,12 @@ def auto_expectations(df: pd.DataFrame, p: RawPlan) -> list:
         )
     else:
         return []
+
+    # The builders add a range check per numeric column, its limits the 1st and 99th percentile of the file itself.
+    # Nobody chose those limits and the file cannot fail them (at most 2% of a column lies outside them), so no range
+    # check is made unless the submitter asks for one: an expect_column_values_to_be_between among the expectations of
+    # the run, which replaces this suite altogether (see dali.validation.run_expectations).
+    expectations = [e for e in expectations if getattr(e, "expectation_type", "") != _RANGE]
 
     if p.key_columns and p.mode == "time_series":
         def _drop(e) -> bool:

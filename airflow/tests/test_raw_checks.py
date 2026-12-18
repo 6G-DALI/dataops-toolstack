@@ -92,7 +92,14 @@ class TestAutoExpectations:
         assert ("expect_column_values_to_be_unique", "time") in found
         assert ("expect_column_values_to_be_increasing", "time") in found
         assert ("expect_column_values_to_not_be_null", "temp") in found
-        assert ("expect_column_values_to_be_between", "load") in found
+        # no range check is made of a column unless the submitter asks for one
+        assert not [k for k in found if k[0] == "expect_column_values_to_be_between"]
+
+    def test_a_tabular_file_gets_no_range_check_either(self):
+        df = pd.DataFrame({"a": np.arange(200.0), "b": np.random.default_rng(2).random(200) * 50})
+        found = kinds(rawchecks.auto_expectations(df, rawchecks.plan(df, {"validation": {"mode": "tabular"}})))
+        assert ("expect_column_values_to_not_be_null", "b") in found       # "a" is a key: not checked
+        assert not [k for k in found if k[0] == "expect_column_values_to_be_between"]
 
     def test_a_narrow_file_checks_its_series_not_its_timestamps(self):
         df = narrow_frame()
@@ -115,11 +122,10 @@ class TestAutoExpectations:
         columns = {getattr(e, "column", None) for e in exps} - {None}
         assert columns <= set(df.columns)
 
-    def test_an_entirely_empty_column_has_no_band_and_fails_its_not_null_check(self):
+    def test_an_entirely_empty_column_fails_its_not_null_check(self):
         df = narrow_frame()                                  # unit is "N/A" on every row: all missing
         assert df["unit"].isna().all()
         found = kinds(rawchecks.auto_expectations(df, rawchecks.plan(df, {}, LAYOUT)))
-        assert ("expect_column_values_to_be_between", "unit") not in found
         assert ("expect_column_values_to_not_be_null", "unit") in found
 
     def test_none_mode_builds_nothing(self):
@@ -377,7 +383,7 @@ class TestRunExpectations:
         results = run()["results"]
         keys = [(e["expectation_type"], (e.get("kwargs") or {}).get("column")) for e in results]
         assert len(keys) == len(set(keys))
-        assert ("expect_column_values_to_be_between", "value") in keys          # generated
+        assert not [k for k in keys if k[0] == "expect_column_values_to_be_between"]   # never generated
         assert ("expect_column_to_exist", "value") in keys                       # from the catalogue's columns
         assert ("expect_compound_columns_to_be_unique", None) in keys
 
@@ -394,6 +400,15 @@ class TestRunExpectations:
         types_ = [e["expectation_type"] for e in report["results"]]
         assert "expect_column_values_to_be_between" not in types_
         assert "expect_pandera_schema_to_validate" in types_       # the schema check does not depend on them
+
+    def test_a_range_check_the_submitter_adds_is_run_with_their_limits(self, run):
+        report = run(expectations=[{"type": "expect_column_values_to_be_between", "column": "value",
+                                    "min_value": 0, "max_value": 5}])
+        ranges = [e for e in report["results"] if e["expectation_type"] == "expect_column_values_to_be_between"]
+        assert len(ranges) == 1
+        assert ranges[0]["kwargs"]["column"] == "value"
+        assert ranges[0]["kwargs"]["min_value"] == 0 and ranges[0]["kwargs"]["max_value"] == 5
+        assert ranges[0]["success"] is False                      # 9.28 is above 5: the limits are theirs
 
 
 class TestMergeWithTheFileChecks:
